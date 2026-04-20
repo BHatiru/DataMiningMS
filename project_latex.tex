@@ -1,0 +1,125 @@
+\documentclass[10pt]{article}
+
+% ---------- Packages ----------
+\usepackage[margin=0.75in]{geometry} % narrower margins for one page
+\usepackage{times}
+\usepackage{setspace}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{color}
+\usepackage{multicol}
+\usepackage{caption}
+
+
+\setstretch{0.95} % tighter line spacing
+\setlength{\parindent}{0pt}
+\setlist[itemize]{noitemsep, topsep=1pt, left=10pt}
+
+\titleformat{\section}{\bfseries\small}{\thesection.}{0.5em}{}
+
+% ---------- Title ----------
+\title{\vspace{-1em}\textbf{PerovskiteScout: ML for Formation Energy Prediction and Materials Discovery}}
+\author{
+\small
+\textbf{Team Members:} Batyr Bodaubay, Aruzhan Suleimenova, Alisher Kalabayev, Yernar Sakenov, Arukhan Kenes, Nurzhigit Askaraliyev
+}
+\date{\vspace{-1em}}
+
+\begin{document}
+\maketitle
+\vspace{-1em}
+
+% ---------- Two-column layout ----------
+\begin{multicols}{2}
+
+% ---------- Problem & Impact ----------
+\section*{Problem \& Impact}
+\textbf{Objective:} Predict formation energy of perovskites from composition, reducing reliance on expensive DFT simulations.\\
+\textbf{Problem:} Vast perovskite space; DFT evaluation is costly, slowing discovery of candidates.\\
+\textbf{Hypothesis:} Transformer-based models pretrained on large datasets can outperform classical feature-based models for limited perovskite data.\\
+\textbf{Impact:} Enables rapid screening, lowers computational cost, accelerates optimization and generative discovery.
+
+% ---------- Related Work ----------
+\section*{Related Work}
+Key directions: Matbench for fair benchmarking\cite{matbench}; CrabNet learns composition-only properties\cite{crabnet}; MEGNet uses GNNs for structure-aware predictions\cite{megnet}. Our work focuses on transfer learning from formation-energy data to perovskites.
+
+% ---------- Data ----------
+\section*{Data}
+\textbf{Pretrain}: \texttt{matbench\_mp\_e\_form} (132,752 samples); 
+
+\textbf{Fine-tune}: \texttt{matbench\_perovskites} (18,928, eV/atom). 
+
+Splits: Standard 5-fold CV; preprocessing: composition parsing, normalization; no structural features.
+
+% ---------- Method ----------
+\section*{Methodology}
+
+% Optional figure at the top
+
+\begin{center}
+\includegraphics[width=0.9\linewidth]{method.png} % replace with your image filename
+\captionof{figure}{Overview of pipeline.}
+\end{center}
+
+\textbf{Baseline:} Random Forest on matminer descriptors (Magpie + elemental stats).  
+
+\textbf{Target:} CrabNet Transformer pretrained on \texttt{mp\_e\_form}, fine-tuned on perovskites.  
+
+\textbf{Loss:} MAE.  
+
+\textbf{Training:} Adam optimizer, early stopping; local hyperparameter optimization: \textbf{RF} (trees, depth, min samples/leaf), \textbf{CrabNet} (lr, batch, attention heads, hidden size).  
+
+Limited search space for feasibility.
+
+
+% ---------- Evaluation ----------
+\section*{Evaluation}
+\textbf{Metrics:} MAE (primary), RMSE, $R^2$.  
+
+\textbf{Baselines:} MatBench & Random Forest.  
+
+\textbf{Target:} MAE $\leq$ 0.045 eV/atom.  
+
+\textbf{Validation:} MatBench 5-fold CV protocol.
+
+% ---------- Resources & Reproducibility ----------
+\section*{Resources \& Reproducibility}
+\textbf{Compute:} Single GPU (Colab/Kaggle; CrabNet needs ~22GB VRAM).  
+
+\textbf{Libraries:} PyTorch, matminer, CrabNet, scikit-learn.  
+
+\textbf{Reproducibility:} Fixed seeds, versioned datasets, GitHub repo.
+
+% ---------- Risks & Ethics ----------
+\section*{Risks \& Ethics}
+\textbf{Risks:} Dataset bias, overfitting, domain leakage, negative transfer. 
+
+\textbf{Mitigation:} Cross-validation, regularization, careful train/test split, gradual fine-tuning.  
+
+\textbf{Ethics:} No personal data; predictions limited to hypothetical materials.
+
+% ---------- Timeline ----------
+\section*{Timeline}
+Week 1-2: Literature review & data prep; 
+
+Week 3: Baseline; 
+
+Weeks 4-5: Target training/tuning; 
+
+Week 6: Evaluation; Final: Code, report, poster, presentation.
+
+\end{multicols}
+
+% ---------- References ----------
+\begin{thebibliography}{9}
+\bibitem{matbench}
+Dunn et al., \textit{Benchmarking Materials Property Prediction Methods}, npj Comput. Mater., 2020.
+\bibitem{crabnet}
+Wang et al., \textit{CrabNet: A Transformer Model for Composition-Based Property Prediction}, npj Comput. Mater., 2021.
+\bibitem{megnet}
+Chen et al., \textit{Graph Networks as a Universal ML Framework for Molecules and Crystals}, Chem. Mater., 2019.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,18 @@
+# Data files (large)
+*.json.gz
+*.csv
+*.cif.gz
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Model artifacts
+*.pt
+*.pth
+*.h5
+saved_models/
