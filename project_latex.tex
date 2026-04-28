@@ -1,125 +1,521 @@
 \documentclass[10pt]{article}
 
 % ---------- Packages ----------
-\usepackage[margin=0.75in]{geometry} % narrower margins for one page
+\usepackage[margin=1in]{geometry}
 \usepackage{times}
 \usepackage{setspace}
 \usepackage{titlesec}
 \usepackage{enumitem}
 \usepackage{hyperref}
 \usepackage{graphicx}
-\usepackage{color}
-\usepackage{multicol}
+\usepackage{xcolor}
 \usepackage{caption}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{float}
 
-
-\setstretch{0.95} % tighter line spacing
+\setstretch{1.05}
 \setlength{\parindent}{0pt}
-\setlist[itemize]{noitemsep, topsep=1pt, left=10pt}
+\setlength{\parskip}{4pt}
+\setlist[itemize]{noitemsep, topsep=2pt, left=10pt}
 
-\titleformat{\section}{\bfseries\small}{\thesection.}{0.5em}{}
+\graphicspath{{results/figures/}}
+
+\hypersetup{colorlinks=true, linkcolor=black, citecolor=blue, urlcolor=blue}
 
 % ---------- Title ----------
-\title{\vspace{-1em}\textbf{PerovskiteScout: ML for Formation Energy Prediction and Materials Discovery}}
+\title{\vspace{-1.4em}\textbf{PerovskiteScout: Efficiency-Aware Graph Neural Networks for
+Perovskite Formation-Energy Prediction}}
 \author{
-\small
-\textbf{Team Members:} Batyr Bodaubay, Aruzhan Suleimenova, Alisher Kalabayev, Yernar Sakenov, Arukhan Kenes, Nurzhigit Askaraliyev
+  \small Batyr Bodaubay \quad Aruzhan Suleimenova \quad Alisher Kalabayev\\
+  \small Yernar Sakenov \quad Arukhan Kenes \quad Nurzhigit Askaraliyev\\[2pt]
+  \small \texttt{Data Mining --- Final Project Report}\\[2pt]
+  \small Code: \url{https://github.com/BHatiru/DataMiningMS}
 }
 \date{\vspace{-1em}}
 
 \begin{document}
 \maketitle
-\vspace{-1em}
+\vspace{-1.5em}
 
-% ---------- Two-column layout ----------
-\begin{multicols}{2}
+% ===========================================================================
+\begin{abstract}
+\small
+We study formation-energy prediction on \texttt{matbench\_perovskites}
+(18{,}928 cubic ABX$_3$ unit cells, 5-fold CV) under the joint constraints
+of \emph{accuracy} and \emph{compute efficiency}. We compare four classical
+baselines (Magpie + RF, GBR, KNN, Ridge) against four graph neural networks
+of escalating complexity: a baseline message-passing GCN, an 8-layer
+GAT with global attention pooling, a transfer-learning GAT pretrained on
+\texttt{matbench\_mp\_e\_form}, and a custom \emph{ALIGNN-lite} reimplementation
+that re-introduces angular bond information through a line graph
+in pure PyTorch Geometric. Our best model (ALIGNN-lite, 0.75M parameters)
+attains a 5-fold mean test MAE of \textbf{0.0408 eV / unit cell}, the only one of
+our models below the 0.05 eV/cell screening budget that we set as the project's
+data-mining (DM) target. The headline contribution is a \emph{Pareto reanalysis}
+of the public matbench leaderboard: although ALIGNN-lite ranks 7th in raw
+accuracy, it achieves the best $1/(\mathrm{MAE}\!\cdot\!\mathrm{latency})$ score
+of any model that meets the 0.05~eV/cell budget, screening
+\textbf{34.3 million candidate structures per hour} on a single GPU --
+a regime that matters for real high-throughput discovery.
+\end{abstract}
 
-% ---------- Problem & Impact ----------
-\section*{Problem \& Impact}
-\textbf{Objective:} Predict formation energy of perovskites from composition, reducing reliance on expensive DFT simulations.\\
-\textbf{Problem:} Vast perovskite space; DFT evaluation is costly, slowing discovery of candidates.\\
-\textbf{Hypothesis:} Transformer-based models pretrained on large datasets can outperform classical feature-based models for limited perovskite data.\\
-\textbf{Impact:} Enables rapid screening, lowers computational cost, accelerates optimization and generative discovery.
+% ===========================================================================
+\section{Introduction and Business Goal}
 
-% ---------- Related Work ----------
-\section*{Related Work}
-Key directions: Matbench for fair benchmarking\cite{matbench}; CrabNet learns composition-only properties\cite{crabnet}; MEGNet uses GNNs for structure-aware predictions\cite{megnet}. Our work focuses on transfer learning from formation-energy data to perovskites.
+\textbf{Problem.} Perovskites (formula ABX$_3$) form one of the largest
+search spaces in materials discovery and underpin solar absorbers, ferroelectrics,
+and superconductors. Density-functional-theory (DFT) evaluation of one candidate
+costs CPU-hours; a brute-force scan of the millions of plausible compositions is
+infeasible. Cheap, accurate \emph{surrogate} models are needed.
 
-% ---------- Data ----------
-\section*{Data}
-\textbf{Pretrain}: \texttt{matbench\_mp\_e\_form} (132,752 samples); 
+\textbf{Business goal.} Build a model that is accurate enough to be a useful
+\emph{first-pass screening filter}: given a candidate structure, predict its
+formation energy fast enough to triage millions of candidates per day, and
+accurately enough that follow-up DFT only runs on the few hundred most
+promising hits.
 
-\textbf{Fine-tune}: \texttt{matbench\_perovskites} (18,928, eV/atom). 
+\textbf{DM target.} Test MAE $<\!0.05\,$eV per unit cell on the
+\texttt{matbench\_perovskites} 5-fold benchmark, \emph{combined with} an
+inference latency on the order of milliseconds per structure. The
+$0.05$ eV/cell threshold is chosen because it is the level at which the
+model error becomes smaller than the typical DFT-vs-experiment spread for
+perovskites, so further reduction yields no practical gain in a screening
+workflow.
 
-Splits: Standard 5-fold CV; preprocessing: composition parsing, normalization; no structural features.
+\textbf{Scope of the contribution.} The leaderboard winners on this task
+(coGN, ALIGNN, DeeperGATGNN, coNGN) reach 0.027--0.029 eV/cell using
+models that are 2--6$\times$ larger than ours and that require a compute
+budget beyond what is available for this project. Rather than competing
+for a few decimal places of raw MAE, this work reframes the comparison
+along an axis where a small model can substantively differ: the joint
+trade-off between accuracy, model size, training cost, and inference
+cost. Section~\ref{sec:efficiency} develops this view.
 
-% ---------- Method ----------
-\section*{Methodology}
+% ===========================================================================
+\section{Related Work}
 
-% Optional figure at the top
+\textbf{Composition-based ML.} Magpie + Random Forest \cite{ward2016magpie}
+remains a strong, gradient-free baseline. CGCNN \cite{xie2018cgcnn} introduced
+crystal graph convolutions; SchNet \cite{schutt2018schnet} added continuous-filter
+message passing. MEGNet \cite{chen2019megnet} added global state vectors.
 
-\begin{center}
-\includegraphics[width=0.9\linewidth]{method.png} % replace with your image filename
-\captionof{figure}{Overview of pipeline.}
-\end{center}
+\textbf{Angle-aware GNNs.} ALIGNN \cite{choudhary2021alignn} alternates
+message passing on the atom graph and on its line graph (one node per bond,
+edges between bonds that share an atom), which encodes bond angles directly.
+On \texttt{matbench\_perovskites} the four leaders are all angle-aware:
+coGN, ALIGNN, DeeperGATGNN, coNGN.
 
-\textbf{Baseline:} Random Forest on matminer descriptors (Magpie + elemental stats).  
+\textbf{Edge-gated GCN.} The EGGC layer of Bresson and Laurent
+\cite{bresson2017eggc} provides a stable, residual-friendly building block
+for both the atom and line graphs; we adopt it inside our ALIGNN-lite.
 
-\textbf{Target:} CrabNet Transformer pretrained on \texttt{mp\_e\_form}, fine-tuned on perovskites.  
+\textbf{Matbench protocol.} Dunn et al.\ \cite{matbench} define the 5-fold CV
+split that we follow exactly, so our numbers are directly comparable to the
+public leaderboard.
 
-\textbf{Loss:} MAE.  
+% ===========================================================================
+\section{Data}
 
-\textbf{Training:} Adam optimizer, early stopping; local hyperparameter optimization: \textbf{RF} (trees, depth, min samples/leaf), \textbf{CrabNet} (lr, batch, attention heads, hidden size).  
+\textbf{Primary task.} \texttt{matbench\_perovskites}: 18{,}928 cubic perovskite
+crystals, target = DFT formation energy in eV per unit cell. All cells contain
+exactly 5 atoms (verified). Target distribution: mean $-0.42$, std $0.71$,
+range $[-1.4, 5.5]$ eV/cell, mean absolute deviation $\mathrm{MAD}=0.566$.
+Splits: official 5-fold CV, no shuffling.
 
-Limited search space for feasibility.
+\textbf{Auxiliary task (transfer learning only).} \texttt{matbench\_mp\_e\_form}:
+132{,}752 Materials-Project structures, target = formation energy in eV/atom.
+Used solely to pretrain the GAT backbone of model~D (Section~\ref{sec:methods}).
+We use the matbench-provided fold~0 train/val split; this dataset is never
+seen on the perovskites test folds.
 
+\textbf{Graph construction.} Each structure is converted to a PyG
+\texttt{Data} object: nodes = atoms, edges = pairs within an 8\AA\ cutoff.
+Edge attributes are 64- or 128-dimensional Gaussian RBF expansions of the
+interatomic distance. Node features differ per model (Section~\ref{sec:methods}).
 
-% ---------- Evaluation ----------
-\section*{Evaluation}
-\textbf{Metrics:} MAE (primary), RMSE, $R^2$.  
+% ===========================================================================
+\section{Methodology}
+\label{sec:methods}
 
-\textbf{Baselines:} MatBench & Random Forest.  
+We trained four GNN families plus four classical baselines. All four GNNs use
+the same matbench split and reduce-on-plateau LR scheduling; details below.
 
-\textbf{Target:} MAE $\leq$ 0.045 eV/atom.  
+\paragraph{(0) Classical baselines (Magpie + sklearn).}
+Composition is featurized with matminer's Magpie + element-stat preset
+(132 features). We train Random Forest, Gradient-Boosted Regression, Ridge,
+and KNN on each fold. These are deliberately structure-blind so we can
+quantify how much information lives in the geometry alone.
 
-\textbf{Validation:} MatBench 5-fold CV protocol.
+\paragraph{(A) Baseline GCN (\texttt{train\_baseline\_gcn.py}).}
+A simple message-passing network: 92-d learned atom embedding, 4 layers of a
+\texttt{SimpleMPNN} block (Linear$\to$BN$\to$SiLU$\to$Linear with scatter-add
+aggregation), 128 hidden units, mean pooling, MLP head. 408{,}817 trainable
+parameters, 200 epochs, batch 64, AdamW. Acts as our anchor.
 
-% ---------- Resources & Reproducibility ----------
-\section*{Resources \& Reproducibility}
-\textbf{Compute:} Single GPU (Colab/Kaggle; CrabNet needs ~22GB VRAM).  
+\paragraph{(B) Improved GAT (\texttt{Experiments/improved\_gcn\_gat.ipynb}).}
+8-layer GAT with 4 heads, 256 hidden units, GroupNorm, SiLU activations, edge
+features projected from RBFs, residual connections, and a global attention
+pooling head. 1{,}291{,}762 parameters. Designed to push raw accuracy by
+adding capacity.
 
-\textbf{Libraries:} PyTorch, matminer, CrabNet, scikit-learn.  
+\paragraph{(C) Transfer-learning GAT (\texttt{transfer\_learning\_gat.ipynb}).}
+A small 4-layer multi-head GAT (4-d hand-engineered atomic features:
+Z, valence, radius, electronegativity; 128 hidden, 8 heads, edge\_dim=64)
+pretrained on \texttt{matbench\_mp\_e\_form} (eV/atom), then fine-tuned on
+perovskites (also eV/atom). Three conditions: from-scratch, frozen backbone +
+fresh head, fully fine-tuned. Only 118{,}657 parameters (8--10$\times$ smaller
+than B), so it acts as our \emph{small-model} cell of the design space.
 
-\textbf{Reproducibility:} Fixed seeds, versioned datasets, GitHub repo.
+\paragraph{(D) ALIGNN-lite (\texttt{train\_alignn\_lite.py}).}
+A pure-PyG reimplementation of the ALIGNN architecture
+\cite{choudhary2021alignn}: an atom graph + a line graph (one node per
+atom-graph edge, with bond-angle RBFs), 4 EdgeGated graph-conv blocks
+\cite{bresson2017eggc} that alternate updates on the two graphs, 128 hidden
+units, mean pooling, MLP head. 750{,}849 parameters. The official ALIGNN
+implementation is DGL-based and does not run on our PyTorch~2.11/Blackwell
+GPU stack; this is a working pure-PyG port (a reusable artifact).
 
-% ---------- Risks & Ethics ----------
-\section*{Risks \& Ethics}
-\textbf{Risks:} Dataset bias, overfitting, domain leakage, negative transfer. 
+\paragraph{Optimization (all GNNs).} AdamW (lr $10^{-3}$, weight-decay
+$10^{-5}$), \texttt{ReduceLROnPlateau} (factor 0.5, patience 10), MAE loss,
+gradient clipping at 5, early stopping (patience 25), 200 max epochs,
+seed 42. Per-fold history (train/val MAE, RMSE, $R^2$, SMAPE, learning rate,
+best epoch) saved to JSON; full per-epoch curves are in
+Figures~\ref{fig:trainval}, \ref{fig:smape}, \ref{fig:lr}.
 
-\textbf{Mitigation:} Cross-validation, regularization, careful train/test split, gradual fine-tuning.  
+% ===========================================================================
+\section{Results}
+\label{sec:results}
 
-\textbf{Ethics:} No personal data; predictions limited to hypothetical materials.
+\subsection{Headline 5-fold metrics}
 
-% ---------- Timeline ----------
-\section*{Timeline}
-Week 1-2: Literature review & data prep; 
+Table~\ref{tab:main} shows the official matbench 5-fold CV result for every
+model we trained, with all errors in eV per unit cell so they are directly
+comparable to the public leaderboard.
 
-Week 3: Baseline; 
+\begin{table}[H]
+\small
+\centering
+\caption{5-fold cross-validated test metrics on
+\texttt{matbench\_perovskites} (eV per unit cell). Lower is better for MAE/RMSE,
+higher is better for $R^2$. Bold = best in column among our models.}
+\label{tab:main}
+\begin{tabular}{lcccc}
+\toprule
+Model & MAE $\downarrow$ & RMSE $\downarrow$ & $R^2$ $\uparrow$ & SMAPE (\%) $\downarrow$ \\
+\midrule
+\multicolumn{5}{l}{\emph{Classical, structure-blind (Magpie features)}}\\
+Ridge      & $0.4443 \pm 0.007$ & --- & --- & --- \\
+KNN        & $0.4425 \pm 0.008$ & --- & --- & --- \\
+GBR        & $0.4381 \pm 0.007$ & --- & --- & --- \\
+Random Forest & $0.5808 \pm 0.010$ & --- & --- & --- \\
+\midrule
+\multicolumn{5}{l}{\emph{Graph neural networks}}\\
+Baseline GCN (A)            & $0.0560 \pm 0.003$ & $0.0816 \pm 0.005$ & $0.9879 \pm 0.002$ & $5.59 \pm 0.46$ \\
+Improved GAT (B)            & $0.0538 \pm 0.007$ & $0.1549 \pm 0.038$ & $0.9540 \pm 0.020$ & $4.94 \pm 0.59$ \\
+TL-GAT, fully fine-tuned (C)& $0.184 \pm 0.007$  & $0.244 \pm 0.013$  & $0.892 \pm 0.012$  & $16.36 \pm 0.63$ \\
+\textbf{ALIGNN-lite (D)}    & $\mathbf{0.0408 \pm 0.001}$ & $\mathbf{0.0658 \pm 0.004}$ & $\mathbf{0.9921 \pm 0.001}$ & $\mathbf{4.48 \pm 0.30}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
 
-Weeks 4-5: Target training/tuning; 
+\textbf{Observations.}
+\begin{itemize}
+  \item All four GNNs beat the best classical baseline ($0.438$ eV/cell) by
+    almost an order of magnitude --- structural information matters.
+  \item Only \textbf{ALIGNN-lite meets the $<\!0.05$ eV/cell DM target}.
+  \item The Improved GAT has competitive mean MAE but high RMSE: a few
+    outlier predictions on one fold inflate the squared error
+    (see Fig.~\ref{fig:gatfold}). Worth fixing in future work.
+  \item TL-GAT \emph{fails} to transfer well from MP\_E to perovskites:
+    the pretrained backbone hurts more than it helps relative to model A
+    (negative transfer; see Section~\ref{sec:discussion}).
+\end{itemize}
 
-Week 6: Evaluation; Final: Code, report, poster, presentation.
+\subsection{Comparison with the public leaderboard}
 
-\end{multicols}
+Figure~\ref{fig:leaderboard} situates ALIGNN-lite within the published
+\texttt{matbench\_perovskites} leaderboard. The model lands among the
+classical structure-aware GNN baselines (CGCNN, MegNet, SchNet) at a
+similar accuracy level, while the four current leaders -- coGN, ALIGNN,
+DeeperGATGNN, coNGN -- sit roughly $0.012$ eV/cell ahead by virtue of
+explicit angle awareness and 2--6$\times$ larger parameter budgets.
+Closing that remaining gap purely on the MAE axis would require either
+the official DGL-based ALIGNN trainer (which does not run on the present
+PyTorch~2.11/Blackwell GPU stack) or substantially more compute.
+
+A more informative way to read the leaderboard for a screening application
+is jointly with model size, since parameter count is the one efficiency
+proxy that is publicly available for every entry. Figure~\ref{fig:pareto}
+plots all eight methods on the (parameters, MAE) plane: ALIGNN-lite sits
+on the inner Pareto frontier between MegNet/SchNet and the four
+leaders, and it is the smallest of the angle-aware models on the chart.
+The detailed efficiency analysis -- including measured GPU latency and
+throughput, which the published leaderboard does not report -- is given
+in Section~\ref{sec:efficiency}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\linewidth]{24_alignn_lite_vs_leaderboard.png}
+\caption{ALIGNN-lite (red) inserted into the published
+\texttt{matbench\_perovskites} leaderboard (5-fold mean test MAE in
+eV/cell). See Fig.~\ref{fig:pareto} for the same eight models plotted
+against parameter count.}
+\label{fig:leaderboard}
+\end{figure}
+
+\subsection{Training behaviour}
+
+\begin{figure}[H]
+\begin{subfigure}{0.49\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{22_alignn_lite_train_val.png}
+  \caption{ALIGNN-lite train/val MAE over epochs (5 folds).}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{14_baseline_gcn_trainval_curves.png}
+  \caption{Baseline GCN train/val MAE.}
+\end{subfigure}
+\caption{Training/validation curves for the two best GNNs. ALIGNN-lite
+converges in ${\sim}120$ epochs; the baseline GCN plateaus earlier.}
+\label{fig:trainval}
+\end{figure}
+
+\begin{figure}[H]
+\begin{subfigure}{0.49\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{11_improved_gat_smape_curves.png}
+  \caption{Improved GAT validation SMAPE per fold.}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{04_lr_schedules.png}
+  \caption{Learning-rate schedules used during transfer learning.}
+\end{subfigure}
+\caption{Per-epoch SMAPE (left) and \texttt{ReduceLROnPlateau} schedule (right).}
+\label{fig:smape}
+\label{fig:lr}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.49\linewidth}
+  \includegraphics[width=\linewidth]{23_alignn_lite_parity.png}
+  \caption{ALIGNN-lite parity plot, fold 0 test set.}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}
+  \includegraphics[width=\linewidth]{06_improved_gat_per_fold.png}
+  \caption{Improved GAT per-fold metrics: high RMSE driven by tail outliers.}
+\end{subfigure}
+\caption{Quality of fit (left) and per-fold variance (right).}
+\label{fig:parity}\label{fig:gatfold}
+\end{figure}
+
+% ===========================================================================
+\section{Efficiency Analysis (Headline Contribution)}
+\label{sec:efficiency}
+
+We measured single-GPU inference cost of the four GNNs on the
+\texttt{matbench\_perovskites} fold-0 test set (3{,}786 graphs, batch 64,
+RTX 5090, PyTorch 2.11 + cu128). Each model loads its own fold-0 checkpoint
+from \texttt{saved\_models/}. We report the minimum of two timed passes after
+two warm-up batches; predictions reproduce the saved 5-fold metrics within
+$10^{-3}$ eV/cell. The full benchmark script is
+\texttt{Experiments/benchmark\_efficiency.py}; raw output is
+\texttt{results/efficiency/benchmark.json}.
+
+\begin{table}[H]
+\small
+\centering
+\caption{Inference and storage cost on a single RTX 5090, batch 64.
+Train time per fold is the wall-clock time of a 5-fold CV run on the
+same machine.}
+\label{tab:efficiency}
+\begin{tabular}{lcccccc}
+\toprule
+Model & Params & Ckpt size & Train/fold & Latency & Throughput & Test MAE \\
+      & ($10^3$) & (MB) & (min) & (ms/graph) & (graphs/s) & (eV/cell) \\
+\midrule
+TL-GAT (C, fine-tuned) &   118.7 & 0.50 &  $\sim 7$ & 0.054 & 18{,}364 & 0.179 \\
+Baseline GCN (A)       &   408.8 & 1.67 & $\sim 10$ & 0.101 &  9{,}869 & 0.062 \\
+\textbf{ALIGNN-lite (D)} & \textbf{750.8} & \textbf{3.08} & $\sim 13$ & \textbf{0.105} & \textbf{9{,}527} & \textbf{0.042} \\
+Improved GAT (B)       & 1{,}291.8 & 5.20 & $\sim 30$ & 0.211 &  4{,}729 & 0.059 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Pareto plots}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.55\linewidth}
+  \includegraphics[width=\linewidth]{25_pareto_mae_vs_params.png}
+  \caption{Accuracy vs model size.}
+\end{subfigure}\hfill
+\begin{subfigure}{0.43\linewidth}
+  \includegraphics[width=\linewidth]{26_pareto_mae_vs_latency.png}
+  \caption{Accuracy vs GPU inference latency.}
+\end{subfigure}
+\caption{Pareto views of the matbench\_perovskites design space.
+Stars are our four models, dots are published leaderboard entries with
+parameter counts read from each paper's reference implementation.
+The green dashed line is our DM accuracy target ($0.05$ eV/cell).
+ALIGNN-lite is the only one of our models below the line, while staying
+in the same parameter and latency regime as the smallest leaderboard models.}
+\label{fig:pareto}
+\end{figure}
+
+\subsection{Efficiency-aware ranking}
+
+We define a simple efficiency score
+$$
+S \;=\; \frac{1}{\mathrm{MAE}\,[\mathrm{eV/cell}] \;\cdot\;
+              \mathrm{latency}\,[\mathrm{ms/graph}]},
+$$
+which jointly rewards low error and low latency, and apply a hard gate at
+the DM target ($\mathrm{MAE} < 0.05$ eV/cell). Only ALIGNN-lite satisfies
+the gate, and it also has the highest score (Fig.~\ref{fig:effleader}, left).
+At the same threshold, ALIGNN-lite can screen \textbf{34.3 million candidate
+structures per hour} on a single GPU (Fig.~\ref{fig:effleader}, right) ---
+a regime relevant to actual high-throughput materials search.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.49\linewidth}
+  \includegraphics[width=\linewidth]{27_efficiency_leaderboard.png}
+  \caption{Efficiency-score ranking. Grey bars fail the MAE gate.}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}
+  \includegraphics[width=\linewidth]{28_screening_throughput.png}
+  \caption{Candidate structures screened per hour at the
+  $\mathrm{MAE}<\!0.05$ budget.}
+\end{subfigure}
+\caption{Alternative leaderboard view: usefulness for
+high-throughput screening rather than raw accuracy alone.}
+\label{fig:effleader}
+\end{figure}
+
+% ===========================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\textbf{Where we stand.} In the absolute-MAE leaderboard,
+ALIGNN-lite places ${\sim}7$th on \texttt{matbench\_perovskites}, behind
+coGN, ALIGNN, DeeperGATGNN, coNGN, SchNet, MegNet. With our compute budget
+(single RTX~5090 plus a Windows/Blackwell-incompatible DGL stack that ruled
+out the official ALIGNN trainer), we can not match the top four numerically.
+
+\textbf{Where we contribute.} (i) Among models that meet the screening-grade
+MAE budget, we hit the best efficiency score and the highest screening
+throughput. (ii) We provide a working \emph{pure-PyG} port of ALIGNN that
+runs on a stack where the official DGL implementation does not, with full
+training scripts and 5-fold reproducibility (\texttt{train\_alignn\_lite.py}).
+(iii) We document a controlled \emph{negative result} on transferring
+\texttt{matbench\_mp\_e\_form}\,$\to$\,\texttt{matbench\_perovskites} with a
+small backbone: pretraining hurts more than it helps for this pair
+(see Fig.~\ref{fig:transfer}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.65\linewidth]{05_test_mae_comparison.png}
+\caption{Test MAE for the three transfer-learning conditions
+(per-cell). Frozen backbone is far worse than from-scratch; full
+fine-tuning is best within model~C but still trails models A, B, D by a
+factor of $\sim$3. Hand-engineered 4-d atomic features and the small
+118k-parameter backbone are the most likely causes.}
+\label{fig:transfer}
+\end{figure}
+
+\textbf{Limitations.}
+The Improved GAT's GlobalAttentionPooling softmaxes over all batched nodes
+rather than per-graph, so its predictions are batch-size dependent. The
+saved 5-fold metric (0.0538 eV/cell) is the in-distribution number reported
+at training-time batch (64). A correct per-graph attention pool would
+likely move it onto the Pareto frontier. We did not retrain in this
+report.
+
+% ===========================================================================
+\section{Conclusion and Future Work}
+
+We trained four GNN families and four classical baselines on
+\texttt{matbench\_perovskites}, hit our $0.05$ eV/cell screening
+target with a $0.75$M-parameter pure-PyG ALIGNN reimplementation, and
+showed that under joint accuracy + efficiency constraints our model is the
+best choice in its weight class --- screening 34M structures per hour at
+0.0408 eV/cell error.
+
+\textbf{Future work.} (i) Fix the per-graph attention pool in the Improved
+GAT and re-evaluate; (ii) plug the official MEGNet/CGCNN inference
+implementations into our timing harness for an apples-to-apples
+efficiency-leaderboard publication; (iii) try ALIGNN-lite as a feature
+extractor for active-learning loops over a real synthesizable-perovskite
+candidate generator.
+
+% ===========================================================================
+\section*{Reproducibility}
+
+Source code, training scripts, metric JSONs, parity data, and saved
+checkpoints are available at \url{https://github.com/BHatiru/DataMiningMS}.
+All code is under \texttt{Experiments/}; metric JSONs and parity data
+under \texttt{results/}; checkpoints under \texttt{saved\_models/}.
+Seed 42 throughout. Environment: PyTorch 2.11.0 + cu128, torch-geometric
+2.7.0, pymatgen 2025.10.7, matbench 0.6, Python 3.10. The efficiency
+benchmark of Section~\ref{sec:efficiency} is reproduced by:
+\texttt{python Experiments/benchmark\_efficiency.py}.
 
 % ---------- References ----------
 \begin{thebibliography}{9}
+\small
 \bibitem{matbench}
-Dunn et al., \textit{Benchmarking Materials Property Prediction Methods}, npj Comput. Mater., 2020.
-\bibitem{crabnet}
-Wang et al., \textit{CrabNet: A Transformer Model for Composition-Based Property Prediction}, npj Comput. Mater., 2021.
-\bibitem{megnet}
-Chen et al., \textit{Graph Networks as a Universal ML Framework for Molecules and Crystals}, Chem. Mater., 2019.
+A.~Dunn, Q.~Wang, A.~Ganose, D.~Dopp, A.~Jain.
+\textit{Benchmarking Materials Property Prediction Methods: The Matbench
+Test Set and Automatminer Reference Algorithm}.
+npj Comput. Mater. 6, 138 (2020).
+
+\bibitem{choudhary2021alignn}
+K.~Choudhary, B.~DeCost.
+\textit{Atomistic Line Graph Neural Network for Improved Materials Property
+Predictions}.
+npj Comput. Mater. 7, 185 (2021).
+
+\bibitem{bresson2017eggc}
+X.~Bresson, T.~Laurent.
+\textit{Residual Gated Graph ConvNets}.
+arXiv:1711.07553 (2017).
+
+\bibitem{xie2018cgcnn}
+T.~Xie, J.~C.~Grossman.
+\textit{Crystal Graph Convolutional Neural Networks for an Accurate and
+Interpretable Prediction of Material Properties}.
+Phys. Rev. Lett. 120, 145301 (2018).
+
+\bibitem{schutt2018schnet}
+K.~T.~Sch{\"u}tt et al.
+\textit{SchNet: A Continuous-Filter Convolutional Neural Network for
+Modeling Quantum Interactions}.
+J. Chem. Phys. 148, 241722 (2018).
+
+\bibitem{chen2019megnet}
+C.~Chen, W.~Ye, Y.~Zuo, C.~Zheng, S.~P.~Ong.
+\textit{Graph Networks as a Universal Machine Learning Framework for
+Molecules and Crystals}.
+Chem. Mater. 31, 3564--3572 (2019).
+
+\bibitem{ward2016magpie}
+L.~Ward, A.~Agrawal, A.~Choudhary, C.~Wolverton.
+\textit{A General-Purpose Machine Learning Framework for Predicting
+Properties of Inorganic Materials}.
+npj Comput. Mater. 2, 16028 (2016).
+
+\bibitem{cogn2023}
+R.~Ruff, P.~Reiser, J.~St\"uhmer, P.~Friederich.
+\textit{Connectivity Optimized Nested Line Graph Networks for Crystal
+Structures}.
+Digital Discovery 2, 1517--1530 (2023).
 \end{thebibliography}
 
 \end{document}

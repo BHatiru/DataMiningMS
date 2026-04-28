@@ -1,0 +1,52 @@
+{
+  "device": "cuda",
+  "batch_size": 64,
+  "matbench_subset": "matbench_perovskites",
+  "fold": 0,
+  "results": [
+    {
+      "name": "Baseline GCN",
+      "n_params": 408817,
+      "checkpoint_size_mb": 1.668,
+      "n_test_graphs": 3786,
+      "batch_size": 64,
+      "wall_seconds": 0.3836,
+      "throughput_graphs_per_s": 9869.4,
+      "latency_ms_per_graph": 0.1013,
+      "test_MAE_per_cell": 0.06211
+    },
+    {
+      "name": "Improved GAT",
+      "n_params": 1291762,
+      "checkpoint_size_mb": 5.195,
+      "n_test_graphs": 3786,
+      "batch_size": 64,
+      "wall_seconds": 0.8006,
+      "throughput_graphs_per_s": 4728.77,
+      "latency_ms_per_graph": 0.2115,
+      "test_MAE_per_cell": 0.05877
+    },
+    {
+      "name": "ALIGNN-lite",
+      "n_params": 750849,
+      "checkpoint_size_mb": 3.081,
+      "n_test_graphs": 3786,
+      "batch_size": 64,
+      "wall_seconds": 0.3974,
+      "throughput_graphs_per_s": 9526.96,
+      "latency_ms_per_graph": 0.105,
+      "test_MAE_per_cell": 0.04205
+    },
+    {
+      "name": "TL-GAT (fully fine-tuned)",
+      "n_params": 118657,
+      "checkpoint_size_mb": 0.496,
+      "n_test_graphs": 3786,
+      "batch_size": 64,
+      "wall_seconds": 0.2062,
+      "throughput_graphs_per_s": 18364.13,
+      "latency_ms_per_graph": 0.0545,
+      "test_MAE_per_cell": 0.1794
+    }
+  ]
+}

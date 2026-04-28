@@ -1,0 +1,5 @@
+{
+  "n_features": 132,
+  "n_samples": 18928,
+  "featurizer": "ElementProperty(magpie)"
+}
